@@ -1,0 +1,41 @@
+image: maven:3.8.1-openjdk-17
+
+stages:
+  - build
+  - test
+  - deploy
+
+before_script:
+  - mvn dependency:go-offline
+
+build:
+  stage: build
+  script:
+    - mvn -B clean package -DskipTests
+  artifacts:
+    paths:
+      - target/*.jar
+
+test:
+  stage: test
+  script:
+    - mvn test
+  needs: ["build"]
+
+deploy:
+  stage: deploy
+  image: docker:latest
+  services:
+    - docker:dind
+  variables:
+    DOCKER_DRIVER: overlay2
+  before_script:
+    - docker login -u "$DOCKER_USER" -p "$DOCKER_PASSWORD"
+  script:
+    - docker build -t "$DOCKER_REGISTRY/$DOCKER_IMAGE:latest" .
+    - docker push "$DOCKER_REGISTRY/$DOCKER_IMAGE:latest"
+  only:
+    - main # Or your main branch name
+  environment:
+    name: development # Or your environment name
+  when: on_success
