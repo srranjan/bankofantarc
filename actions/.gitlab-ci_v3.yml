@@ -1,0 +1,78 @@
+#job_name: build_deploy_and_sign
+image: maven:3.8.1-openjdk-17
+
+stages:
+  - build
+  - test
+  - deploy
+
+before_script:
+  - apk add --no-cache cosign jq
+
+build:
+  stage: build
+  image: maven:3.8.1-openjdk-17
+  script:
+    - mvn dependency:go-offline
+    - mvn -B clean package -DskipTests
+  artifacts:
+    paths:
+      - target/*.jar
+  needs: []
+
+test:
+  stage: test
+  image: maven:3.8.1-openjdk-17 # Added maven image here as well
+  script:
+    - mvn test
+  needs: ["build"]
+
+deploy:
+  stage: deploy
+  image: docker:latest
+  services:
+    - docker:dind
+  variables:
+    DOCKER_DRIVER: overlay2
+    IMAGE_TAG: $CI_COMMIT_SHORT_SHA
+#    DOCKER_USER= "Your username"
+#    DOCKER_REGISTRY: "your-favorite registry" # Your Docker Hub username
+#    DOCKER_IMAGE: "your-dockerhub-image-name"   # Your image name on Docker Hub
+#    DOCKER_PASSWORD: $DOCKER_HUB_PASSWORD # Docker Hub password (add this as a CI/CD variable in your project settings)
+    IMAGE_URI: "$DOCKER_REGISTRY/$DOCKER_IMAGE:$IMAGE_TAG"
+    COSIGN_YES: "true"
+    FF_SCRIPT_SECTIONS: "true"
+  id_tokens:
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  before_script:
+    - docker login -u "$DOCKER_REGISTRY" -p "$DOCKER_PASSWORD" 
+  script:
+    - docker build --pull -t "$IMAGE_URI" .
+    - docker push "$IMAGE_URI"
+    - IMAGE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE_URI")
+    - |
+      cosign sign "$IMAGE_DIGEST" \
+        --annotations "com.gitlab.ci.user.name=$GITLAB_USER_NAME" \
+        --annotations "com.gitlab.ci.pipeline.id=$CI_PIPELINE_ID" \
+        --annotations "com.gitlab.ci.pipeline.url=$CI_PIPELINE_URL" \
+        --annotations "com.gitlab.ci.job.id=$CI_JOB_ID" \
+        --annotations "com.gitlab.ci.job.url=$CI_JOB_URL" \
+        --annotations "com.gitlab.ci.commit.sha=$CI_COMMIT_SHA" \
+        --annotations "com.gitlab.ci.commit.ref.name=$CI_COMMIT_REF_NAME" \
+        --annotations "com.gitlab.ci.project.path=$CI_PROJECT_PATH" \
+        --annotations "org.opencontainers.image.source=$CI_PROJECT_URL" \
+        --annotations "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
+        --annotations "tag=$IMAGE_TAG"
+    - |
+      cosign verify \
+        --annotations "tag=$IMAGE_TAG" \
+        --certificate-identity "$CI_PROJECT_URL//.gitlab-ci.yml@refs/heads/$CI_COMMIT_REF_NAME" \
+        --certificate-oidc-issuer "$CI_SERVER_URL" \
+        "$IMAGE_URI" | jq .
+  only:
+    - main
+  environment:
+    name: development
+  when: on_success
+
